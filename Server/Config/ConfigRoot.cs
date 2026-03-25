@@ -1,27 +1,26 @@
-﻿using System.Xml;
-using System.Xml.Serialization;
+using System.Xml;
 
 namespace CentrED.Server.Config;
 
-[XmlRoot("CEDConfig")]
 public class ConfigRoot
 {
-    private static XmlSerializer _xmlSerializer = new(typeof(ConfigRoot));
-
     private static string DefaultPath =>
         Path.GetFullPath(Path.ChangeExtension(Application.GetCurrentExecutable(), ".xml"));
 
-    [XmlIgnore] public const int CurrentVersion = 5;
-    [XmlAttribute] public int Version { get; set; } = CurrentVersion;
-    [XmlElement] public bool CentrEdPlus { get; set; }
-    [XmlElement] public int Port { get; set; } = 2597;
-    [XmlElement] public Map Map { get; set; } = new();
-    [XmlElement] public string Tiledata { get; set; } = "tiledata.mul";
-    [XmlElement] public string Radarcol { get; set; } = "radarcol.mul";
-    [XmlElement] public string Hues { get; set; } = "hues.mul";
-    [XmlArray] public List<Account> Accounts { get; set; } = new();
-    [XmlArray] public List<Region> Regions { get; set; } = new();
-    [XmlElement] public Autobackup AutoBackup { get; set; } = new();
+    public const int CurrentVersion = 5;
+    public int Version { get; set; } = CurrentVersion;
+    public bool CentrEdPlus { get; set; }
+    public int Port { get; set; } = 2597;
+    public Map Map { get; set; } = new();
+    public string Tiledata { get; set; } = "tiledata.mul";
+    public string Radarcol { get; set; } = "radarcol.mul";
+    public string Hues { get; set; } = "hues.mul";
+    public List<Account> Accounts { get; set; } = new();
+    public List<Region> Regions { get; set; } = new();
+    public Autobackup AutoBackup { get; set; } = new();
+    
+    public bool Changed { get; set; }
+    public string FilePath { get; set; } = DefaultPath;
 
     public void Invalidate()
     {
@@ -30,21 +29,21 @@ public class ConfigRoot
 
     public void Flush()
     {
-        if (Changed)
+        if (!Changed)
+            return;
+        
+        var settings = new XmlWriterSettings
         {
-            using var writer = new FileStream(FilePath, FileMode.Create, FileAccess.Write, FileShare.ReadWrite);
-            var writerSettings = new XmlWriterSettings
-            {
-                Indent = true,
-            };
-            using var xmlWriter = XmlWriter.Create(writer, writerSettings);
-            _xmlSerializer.Serialize(xmlWriter, this);
-            Changed = false;
-        }
+            Indent = true,
+            Encoding = System.Text.Encoding.UTF8
+        };
+        
+        using XmlWriter writer = XmlWriter.Create(FilePath, settings);
+        writer.WriteStartDocument();
+        Write(writer);
+        writer.WriteEndDocument();
+        Changed = false;
     }
-
-    [XmlIgnore] public bool Changed { get; set; }
-    [XmlIgnore] public string FilePath { get; set; } = DefaultPath;
 
     public static ConfigRoot Init(string[] args)
     {
@@ -72,20 +71,20 @@ public class ConfigRoot
 
     public static ConfigRoot Read(string path)
     {
-        using var reader = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-        var result = (ConfigRoot)_xmlSerializer.Deserialize(reader)!;
-        result.FilePath = path;
+        using var reader = XmlReader.Create(path);
+        var result = Read(reader);
 
         if (result.Version != CurrentVersion)
         {
             result.Version = CurrentVersion;
-            result.Invalidate(); // fill in missing entries with default values
+            result.Invalidate();
             result.Flush();
         }
         
         result.Regions.RemoveAll(r => string.IsNullOrEmpty(r.Name));
         result.Accounts.RemoveAll(a => string.IsNullOrEmpty(a.Name));
         
+        result.FilePath = path;
         return result;
     }
 
@@ -96,9 +95,10 @@ public class ConfigRoot
         {
             FilePath = path
         };
+
         Console.WriteLine("Configuring Network");
         Console.WriteLine("===================");
-        Console.Write($"Port [{result.Port}]: ");
+        Console.Write($"Port [{result.Port}] (leave blank for default): ");
         input = Console.ReadLine();
         if (!string.IsNullOrEmpty(input) && Int32.TryParse(input, out int port))
         {
@@ -107,35 +107,37 @@ public class ConfigRoot
 
         Console.WriteLine("Configuring Paths");
         Console.WriteLine("=================");
-        Console.Write($"map [{result.Map.MapPath}]: ");
+        Console.WriteLine("Leave blank to use server root directory");
+
+        Console.Write($"map [{result.Map.MapPath}] (auto-creates if missing): ");
         input = Console.ReadLine();
         if (!string.IsNullOrEmpty(input))
         {
             result.Map.MapPath = input;
         }
 
-        Console.Write($"statics [{result.Map.Statics}]: ");
+        Console.Write($"statics [{result.Map.Statics}] (auto-creates if missing): ");
         input = Console.ReadLine();
         if (!string.IsNullOrEmpty(input))
         {
             result.Map.Statics = input;
         }
 
-        Console.Write($"staidx [{result.Map.StaIdx}]: ");
+        Console.Write($"staidx [{result.Map.StaIdx}] (auto-creates if missing): ");
         input = Console.ReadLine();
         if (!string.IsNullOrEmpty(input))
         {
             result.Map.StaIdx = input;
         }
 
-        Console.Write($"tiledata [{result.Tiledata}]: ");
+        Console.Write($"tiledata [{result.Tiledata}] (required, must exist): ");
         input = Console.ReadLine();
         if (!string.IsNullOrEmpty(input))
         {
             result.Tiledata = input;
         }
 
-        Console.Write($"radarcol [{result.Radarcol}]: ");
+        Console.Write($"radarcol [{result.Radarcol}] (required, must exist): ");
         input = Console.ReadLine();
         if (!string.IsNullOrEmpty(input))
         {
@@ -181,10 +183,94 @@ public class ConfigRoot
             }
         }
 
-        result.Accounts.Add(new Account(accountName, password, AccessLevel.Administrator));
+        result.Accounts.Add(new Account(accountName, password, AccessLevel.Administrator, []));
         result.Invalidate();
         result.Flush();
 
+        return result;
+    }
+    
+    internal void Write(XmlWriter writer)
+    {
+        writer.WriteStartElement("CEDConfig");
+        writer.WriteAttributeString("Version", XmlConvert.ToString(CurrentVersion));
+            
+        writer.WriteElementString("CentrEdPlus", XmlConvert.ToString(CentrEdPlus));
+        writer.WriteElementString("Port", XmlConvert.ToString(Port));
+        Map.Write(writer);
+        writer.WriteElementString("Tiledata", Tiledata);
+        writer.WriteElementString("Radarcol", Radarcol);
+        writer.WriteElementString("Hues", Hues);
+        
+        writer.WriteStartElement("Accounts");
+        foreach (var account in Accounts)
+        {
+            account.Write(writer);
+        }
+        writer.WriteEndElement();
+        writer.WriteStartElement("Regions");
+        foreach (var region in Regions)
+        {
+            region.Write(writer);
+        }
+        writer.WriteEndElement();
+        AutoBackup.Write(writer);
+
+        writer.WriteEndElement();
+    }
+
+    internal static ConfigRoot Read(XmlReader reader)
+    {
+        ConfigRoot result = new ConfigRoot();
+
+        while (reader.Read())
+        {
+            if (reader.NodeType == XmlNodeType.Element)
+            {
+                switch (reader.Name)
+                {
+                    case "CEDConfig":
+                        result.Version = XmlConvert.ToInt32(reader.GetAttribute("version") ?? CurrentVersion.ToString());
+                        break;
+
+                    case "CentrEdPlus":
+                        result.CentrEdPlus = reader.ReadElementContentAsBoolean();
+                        break;
+
+                    case "Port":
+                        result.Port = reader.ReadElementContentAsInt();
+                        break;
+
+                    case "Map":
+                        result.Map = Map.Read(reader);
+                        break;
+
+                    case "Tiledata":
+                        result.Tiledata = reader.ReadElementContentAsString();
+                        break;
+
+                    case "Radarcol":
+                        result.Radarcol = reader.ReadElementContentAsString();
+                        break;
+
+                    case "Hues":
+                        result.Hues = reader.ReadElementContentAsString();
+                        break;
+
+                    case "Account":
+                        result.Accounts.Add(Account.Read(reader));
+                        break;
+
+                    case "Region":
+                        result.Regions.Add(Region.Read(reader));
+                        break;
+
+                    case "AutoBackup":
+                        result.AutoBackup = Autobackup.Read(reader);
+                        break;
+                }
+            }
+        }
         return result;
     }
 }
